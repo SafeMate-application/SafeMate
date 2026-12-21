@@ -1,10 +1,320 @@
 <!DOCTYPE html>
+<!--/*
+  Dashboard. Two half-width cards for now (more widgets will join this grid):
+    1. Connectivity: each app linked to the Postgres server (map)
+    2. Database performance: round trip + storage in one card
+  Model: db = dashboard/dto/DbHealthView. All text is th:text (escaped); numbers come from the server.
+  Hints show on hover AND on keyboard focus (Tab), so nothing is mouse-only.
+*/-->
 <html lang="en" xmlns:th="http://www.thymeleaf.org"
       th:replace="~{common/layout :: page('Dashboard', 'dashboard', ~{::content})}">
 <body>
-<div th:fragment="content">
+<div th:fragment="content"
+     th:with="pill='inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-[12px] font-semibold',
+              card='relative rounded-[18px] border border-line bg-white p-6'">
+
+    <style>
+        /* Live links: a dash flowing toward Postgres reads as "data is moving". */
+        .link-live { stroke-dasharray: 2 7; animation: link-flow 1.1s linear infinite; }
+        @keyframes link-flow { to { stroke-dashoffset: -18; } }
+        .meter-fill { transform-origin: left center; animation: meter-grow .9s cubic-bezier(.2, .8, .2, 1) both; }
+        @keyframes meter-grow { from { transform: scaleX(0); } }
+        .fade-up { animation: fade-up .45s ease-out both; }
+        .fade-up + .fade-up { animation-delay: .08s; }
+        @keyframes fade-up { from { opacity: 0; transform: translateY(6px); } }
+        .map-node { cursor: default; outline: none; }
+        .map-node .node-box { transition: stroke .15s, filter .15s; }
+        .map-node:hover .node-box, .map-node:focus-visible .node-box { stroke: #4CC3E6; filter: drop-shadow(0 6px 14px rgba(15, 23, 42, .12)); }
+        @media (prefers-reduced-motion: reduce) {
+            .link-live, .meter-fill, .fade-up { animation: none; }
+        }
+    </style>
+
     <header th:replace="~{common/ui :: pageHeader('Overview', 'Dashboard', 'Team overview of SafeMate.')}"></header>
-    <section th:replace="~{common/ui :: emptyState('Coming soon', 'The dashboard is not built yet.')}"></section>
+
+    <div id="db-cards" class="relative grid gap-5 xl:grid-cols-2">
+
+        <!-- Error state: Postgres did not answer (spans both columns) -->
+        <section th:unless="${db.available}" th:class="${card} + ' border-danger-line xl:col-span-2'" role="alert">
+            <span th:class="${pill} + ' border-danger-line bg-danger-soft text-danger-ink'">
+                <span class="size-2 rounded-full bg-[#DC2626]" aria-hidden="true"></span>Can't reach the database
+            </span>
+            <p class="mt-3 max-w-2xl text-[15px]">
+                SMD could not read stats from Postgres at <span th:text="${db.checkedAt}">18:40</span>.
+                Check that the database (or your SSH tunnel to it) is up, then
+                <a th:href="@{/dashboard}" class="font-semibold text-brand-ink hover:underline">refresh</a>.
+            </p>
+        </section>
+
+        <!-- ================= 1. Connectivity ================= -->
+        <section th:if="${db.available}" th:class="${card} + ' fade-up flex flex-col'" aria-labelledby="map-title"
+                 th:with="m=${db.connectivity}">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h2 id="map-title" class="text-[17px] font-bold">Connectivity</h2>
+                    <p class="mt-0.5 text-sm text-muted">
+                        Apps → Postgres · <time class="font-semibold text-ink" th:text="${db.checkedAt}">18:40:12</time>
+                    </p>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                    <span th:if="${db.attentionCount == 0}" th:class="${pill} + ' border-safe-line bg-safe-soft text-safe-ink'">All connected</span>
+                    <span th:if="${db.attentionCount > 0}" th:class="${pill} + ' border-warn-line bg-warn-soft text-warn-ink'"
+                          th:text="${db.attentionCount} + (${db.attentionCount == 1} ? ' needs' : ' need') + ' attention'">1 needs attention</span>
+                    <a th:href="@{/dashboard}"
+                       class="rounded-[10px] border border-line px-3 py-1.5 text-[13px] font-semibold transition hover:border-brand hover:bg-brand-soft focus-visible:outline-2 focus-visible:outline-brand">Refresh</a>
+                </div>
+            </div>
+
+            <div class="flex flex-1 items-center py-4">
+            <svg class="mx-auto block h-auto w-full max-w-[560px] overflow-visible" th:attr="viewBox='0 0 480 ' + ${m.height}"
+                 role="group" aria-label="Connectivity map: each app and its link to the Postgres server">
+                <!-- links first, so nodes sit on top -->
+                <g th:each="k : ${m.links}" th:with="t=${k.app.status.tone()}" aria-hidden="true">
+                    <!-- soft track under every link -->
+                    <path th:d="${k.path}" fill="none" stroke="#E2E8F0" stroke-width="6" stroke-linecap="round"/>
+                    <path th:if="${t == 'safe'}" th:d="${k.path}" class="link-live" fill="none" stroke="#22A06B"
+                          stroke-width="2.5" stroke-linecap="round"/>
+                    <path th:if="${t == 'warn'}" th:d="${k.path}" fill="none" stroke="#F59E0B"
+                          stroke-width="2" stroke-dasharray="5 5"/>
+                    <th:block th:if="${t == 'danger'}">
+                        <path th:d="${k.path}" fill="none" stroke="#DC2626" stroke-opacity=".55"
+                              stroke-width="2" stroke-dasharray="4 6"/>
+                        <!-- the break in the link: a gap with a label -->
+                        <rect th:x="${k.midX - 30}" th:y="${k.midY - 10}" width="60" height="20" rx="10"
+                              fill="#FDEDED" stroke="#F3C1C1"/>
+                        <text th:x="${k.midX}" th:y="${k.midY + 4}" text-anchor="middle" font-size="11"
+                              font-weight="600" fill="#A61B1B">no link</text>
+                    </th:block>
+                </g>
+
+                <!-- app nodes: focusable, hint on hover / focus -->
+                <g th:each="k : ${m.links}" class="map-node" tabindex="0"
+                   th:with="a=${k.app}, t=${k.app.status.tone()}, y=${k.nodeY}, missing=${k.app.status.name() == 'NOT_FOUND'}"
+                   th:attr="data-tip-title=${a.name} + ' · ' + ${a.statusLabel}, data-tip-text=${a.hint},
+                            aria-label=${a.name} + ': ' + ${a.statusLabel} + '. ' + ${a.hint}">
+                    <rect class="node-box" x="2" th:y="${y}" width="170" height="54" rx="14"
+                          th:attr="fill=${missing} ? '#FDEDED' : '#FFFFFF', stroke=${missing} ? '#F3C1C1' : '#E2E8F0'"/>
+                    <circle cx="19" th:cy="${y + 20}" r="4.5"
+                            th:attr="fill=${t == 'safe'} ? '#22A06B' : (${t == 'warn'} ? '#F59E0B' : '#DC2626')"/>
+                    <text x="31" th:y="${y + 25}" font-size="15.5" font-weight="700" fill="#0F172A" th:text="${a.name}">SMD</text>
+                    <text x="160" th:y="${y + 24.5}" text-anchor="end" font-size="12" fill="#64748B"
+                          th:text="${missing} ? ${a.database} : (${a.active} + '/' + ${a.maxConnections} + ' busy')">1/10 busy</text>
+                    <text x="13" th:y="${y + 43}" font-size="12.5" font-weight="600"
+                          th:attr="fill=${t == 'safe'} ? '#1F6B43' : (${t == 'warn'} ? '#92400E' : '#A61B1B')"
+                          th:text="${a.statusLabel}">Connected</text>
+                    <text x="160" th:y="${y + 43}" text-anchor="end" font-size="12" fill="#64748B"
+                          th:text="${a.connections > 0} ? (${a.connections} + ' open') : ''">13 open</text>
+                </g>
+
+                <!-- Postgres node -->
+                <g class="map-node" tabindex="0"
+                   th:attr="data-tip-title='Postgres server',
+                            data-tip-text=${db.serverConnections} + ' of ' + ${db.serverMaxConnections} + ' connections in use on the whole server. A tiny query takes ' + ${db.roundTrip} + ' end to end.',
+                            aria-label='Postgres server: ' + ${db.serverConnections} + ' of ' + ${db.serverMaxConnections} + ' connections, round trip ' + ${db.roundTrip}">
+                    <rect class="node-box" x="318" th:y="${m.dbY}" width="160" height="104" rx="18" fill="#E8F7FC" stroke="#A5DDEE"/>
+                    <text x="336" th:y="${m.dbY + 27}" font-size="11.5" font-weight="700" letter-spacing="1.6" fill="#1E7A91">DATABASE</text>
+                    <text x="336" th:y="${m.dbY + 52}" font-size="18.5" font-weight="800" fill="#0F172A">Postgres</text>
+                    <text x="336" th:y="${m.dbY + 74}" font-size="12.5" fill="#64748B"
+                          th:text="${db.serverConnections} + ' / ' + ${db.serverMaxConnections} + ' connections'">16 / 100 connections</text>
+                    <text x="336" th:y="${m.dbY + 92}" font-size="12.5" fill="#64748B"
+                          th:text="${db.roundTrip} + ' round trip'">59 ms round trip</text>
+                </g>
+            </svg>
+            </div>
+
+            <!-- legend: line style + word, never colour alone -->
+            <ul class="flex flex-wrap gap-x-5 gap-y-1 border-t border-line pt-4 text-[12.5px] text-muted">
+                <li class="flex items-center gap-2"><svg width="22" height="6" aria-hidden="true"><line x1="1" y1="3" x2="21" y2="3" stroke="#22A06B" stroke-width="2.5" stroke-dasharray="2 4" stroke-linecap="round"/></svg>Live</li>
+                <li class="flex items-center gap-2"><svg width="22" height="6" aria-hidden="true"><line x1="1" y1="3" x2="21" y2="3" stroke="#F59E0B" stroke-width="2" stroke-dasharray="5 4"/></svg>Idle or near its limit</li>
+                <li class="flex items-center gap-2"><svg width="22" height="6" aria-hidden="true"><line x1="1" y1="3" x2="21" y2="3" stroke="#DC2626" stroke-opacity=".6" stroke-width="2" stroke-dasharray="3 4"/></svg>No connection found</li>
+                <li class="ml-auto">Hover a box for details</li>
+            </ul>
+        </section>
+
+        <!-- ================= 2. Database performance: round trip + storage ================= -->
+        <section th:if="${db.available}" th:class="${card} + ' fade-up'" aria-labelledby="perf-title"
+                 th:with="l=${db.latency}, c=${db.capacity}, ct=${db.capacity.level.tone()}">
+            <div class="flex items-start justify-between gap-3">
+                <div>
+                    <h2 id="perf-title" class="text-[17px] font-bold">Database performance</h2>
+                    <p class="mt-0.5 text-sm text-muted">Round trip and storage of the shared server</p>
+                </div>
+                <span th:class="${pill} + ' border-' + ${ct} + '-line bg-' + ${ct} + '-soft text-' + ${ct} + '-ink'"
+                      th:text="'Storage: ' + ${c.levelLabel}">Storage: Healthy</span>
+            </div>
+
+            <!-- Two headline numbers side by side -->
+            <div class="mt-5 grid grid-cols-2 divide-x divide-line">
+                <div class="pr-5">
+                    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-muted">Round trip</p>
+                    <p class="mt-1.5 flex items-baseline gap-1">
+                        <span class="text-[34px] font-extrabold leading-none tracking-tight" th:text="${#strings.replace(db.roundTrip, ' ms', '')}">59</span>
+                        <span class="text-[15px] font-semibold text-muted">ms</span>
+                    </p>
+                    <p class="mt-1.5 text-[13px] text-muted">
+                        avg <span class="font-semibold text-ink" th:text="${l.average}">60 ms</span>
+                        <span aria-hidden="true">·</span>
+                        peak <span class="font-semibold text-ink" th:text="${l.peak}">65 ms</span>
+                    </p>
+                </div>
+                <div class="pl-5">
+                    <p class="text-[12px] font-bold uppercase tracking-[0.14em] text-muted">Storage used</p>
+                    <p class="mt-1.5 flex items-baseline gap-1.5">
+                        <span class="text-[34px] font-extrabold leading-none tracking-tight" th:text="${c.used}">23.7 MB</span>
+                    </p>
+                    <p class="mt-1.5 text-[13px] text-muted">
+                        of <span class="font-semibold text-ink" th:text="${c.capacity}">6.5 GB</span>
+                        <span aria-hidden="true">·</span>
+                        <span class="font-semibold text-ink" th:text="${c.percentLabel}">0.4%</span> used
+                    </p>
+                </div>
+            </div>
+
+            <!-- Round-trip chart -->
+            <div th:if="${l.isEmpty()}" class="mt-5 rounded-xl border border-dashed border-line px-6 py-7 text-center text-sm text-muted">
+                Collecting round-trip data… refresh in a minute to see the line.
+            </div>
+            <div th:unless="${l.isEmpty()}" id="rt-chart" class="relative mt-4">
+                <svg viewBox="0 0 500 132" class="block h-auto w-full overflow-visible" role="img"
+                     th:attr="aria-label='Round trip over time. Now ' + ${l.now} + ', average ' + ${l.average} + ', peak ' + ${l.peak} + '.'">
+                    <defs>
+                        <linearGradient id="rt-area" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stop-color="#4CC3E6" stop-opacity="0.30"/>
+                            <stop offset="100%" stop-color="#4CC3E6" stop-opacity="0"/>
+                        </linearGradient>
+                    </defs>
+                    <line x1="40" x2="492" y1="10" y2="10" stroke="#E2E8F0" stroke-dasharray="3 5"/>
+                    <line x1="40" x2="492" y1="59" y2="59" stroke="#E2E8F0" stroke-dasharray="3 5"/>
+                    <line x1="40" x2="492" y1="108" y2="108" stroke="#CBD5E1"/>
+                    <g font-size="11" fill="#64748B">
+                        <text x="32" y="14" text-anchor="end" th:text="${l.axisMax}">100 ms</text>
+                        <text x="32" y="63" text-anchor="end" th:text="${l.axisMid}">50 ms</text>
+                        <text x="32" y="112" text-anchor="end">0</text>
+                        <text x="40" y="128" th:text="${l.firstTime}">18:30:00</text>
+                        <text x="492" y="128" text-anchor="end">now</text>
+                    </g>
+                    <path th:d="${l.areaPath}" fill="url(#rt-area)"/>
+                    <path th:d="${l.linePath}" fill="none" stroke="#1E7A91" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+                    <circle th:with="p=${l.last()}" th:cx="${p.x}" th:cy="${p.y}" r="4.5" fill="#1E7A91" stroke="#FFFFFF" stroke-width="2"/>
+                    <g id="rt-hover" class="pointer-events-none" style="opacity:0">
+                        <line id="rt-cross" x1="0" x2="0" y1="10" y2="108" stroke="#0F172A" stroke-opacity="0.25"/>
+                        <circle id="rt-dot" r="5" fill="#4CC3E6" stroke="#FFFFFF" stroke-width="2"/>
+                    </g>
+                    <rect th:each="p : ${l.points}" class="rt-hit cursor-crosshair" fill="transparent"
+                          th:x="${p.hitX}" y="6" th:width="${p.hitWidth}" height="104"
+                          th:attr="data-x=${p.x}, data-y=${p.y}, data-ms=${p.ms}, data-time=${p.time}"/>
+                </svg>
+                <div id="rt-tip" class="pointer-events-none absolute top-0 z-10 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-lg bg-ink px-2.5 py-1 text-[12px] text-white opacity-0 shadow-lg transition-opacity duration-100">
+                    <span id="rt-tip-ms" class="font-bold"></span> <span id="rt-tip-time" class="text-white/70"></span>
+                </div>
+            </div>
+
+            <!-- Storage: capacity meter with backup thresholds, then what uses it -->
+            <div class="mt-5 border-t border-line pt-5">
+                <div class="relative pb-5">
+                    <div class="h-2.5 overflow-hidden rounded-full bg-brand-soft" role="meter" aria-valuemin="0" aria-valuemax="100"
+                         th:attr="aria-valuenow=${c.fillPercent}, aria-label='Storage used: ' + ${c.percentLabel} + ' of ' + ${c.capacity}">
+                        <div th:class="'meter-fill h-full rounded-full ' + (${ct == 'safe'} ? 'bg-brand' : (${ct == 'warn'} ? 'bg-[#F59E0B]' : 'bg-[#DC2626]'))"
+                             th:style="'width:' + ${c.fillPercent} + '%'"></div>
+                    </div>
+                    <th:block th:each="mk : ${c.thresholds()}">
+                        <span class="absolute top-[-3px] h-4 w-0.5 rounded-full bg-ink/25" aria-hidden="true" th:style="'left:' + ${mk} + '%'"></span>
+                        <span class="absolute top-4 -translate-x-1/2 text-[11px] font-semibold text-muted" th:style="'left:' + ${mk} + '%'" th:text="${mk} + '%'">70%</span>
+                    </th:block>
+                </div>
+                <ul class="mt-1 flex flex-wrap gap-2">
+                    <li th:each="s : ${c.slices}" tabindex="0"
+                        class="flex items-center gap-2 rounded-full border border-line px-2.5 py-1 text-[12.5px] outline-none transition hover:border-brand/50 focus-visible:ring-2 focus-visible:ring-brand"
+                        th:attr="data-tip-title=${s.owner} + ' · ' + ${s.database},
+                                 data-tip-text=${s.hidden} ? 'SMD may not read the size of this database.' : (${s.size} + ', ' + ${s.shareLabel} + ' of the used space.')">
+                        <span class="size-2 rounded-[3px]" aria-hidden="true" th:style="'background:' + ${s.color}"></span>
+                        <span class="font-semibold" th:text="${s.owner}">SMD</span>
+                        <span class="text-muted" th:text="${s.size}">8.4 MB</span>
+                    </li>
+                </ul>
+                <p th:class="'mt-3 text-[13px] leading-relaxed text-' + ${ct} + '-ink'">
+                    <span th:text="${c.advice}">Plenty of room. Plan a backup before it reaches 70% (4.55 GB).</span>
+                    <span th:if="${c.partial}" class="text-muted">Some sizes are hidden, so the total is a minimum.</span>
+                </p>
+            </div>
+
+            <details th:unless="${l.isEmpty()}" class="mt-3 text-[13px]">
+                <summary class="cursor-pointer font-semibold text-brand-ink hover:underline">Round trip as a table</summary>
+                <table class="mt-2 w-full max-w-xs text-left">
+                    <thead class="text-[11px] uppercase tracking-[0.1em] text-muted">
+                    <tr><th class="py-1 font-semibold">Time</th><th class="py-1 text-right font-semibold">Round trip</th></tr>
+                    </thead>
+                    <tbody class="tabular-nums">
+                    <tr th:each="p : ${l.points}" class="border-t border-line">
+                        <td class="py-1" th:text="${p.time}">18:30:00</td>
+                        <td class="py-1 text-right" th:text="${p.ms}">42 ms</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </details>
+        </section>
+
+        <!-- One shared hint bubble for both cards -->
+        <div id="db-tip" role="tooltip"
+             class="pointer-events-none absolute z-30 max-w-[300px] -translate-x-1/2 -translate-y-full rounded-xl bg-ink px-3.5 py-2.5 text-[12.5px] leading-relaxed text-white opacity-0 shadow-xl transition-opacity duration-150">
+            <span id="db-tip-title" class="block font-semibold"></span>
+            <span id="db-tip-text" class="text-white/80"></span>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            const host = document.getElementById('db-cards');
+            if (!host) return;
+
+            // Hint bubble: any element with data-tip-title, on hover and on keyboard focus.
+            const tip = document.getElementById('db-tip');
+            function showTip(el) {
+                document.getElementById('db-tip-title').textContent = el.dataset.tipTitle;
+                document.getElementById('db-tip-text').textContent = el.dataset.tipText;
+                const h = host.getBoundingClientRect(), r = el.getBoundingClientRect();
+                const half = Math.min(150, h.width / 2);
+                const x = Math.max(half, Math.min(h.width - half, r.left - h.left + r.width / 2));
+                tip.style.left = x + 'px';
+                tip.style.top = (r.top - h.top - 8) + 'px';
+                tip.style.opacity = '1';
+            }
+            function hideTip() { tip.style.opacity = '0'; }
+            host.querySelectorAll('[data-tip-title]').forEach(function (el) {
+                el.addEventListener('pointerenter', function () { showTip(el); });
+                el.addEventListener('pointerleave', hideTip);
+                el.addEventListener('focus', function () { showTip(el); });
+                el.addEventListener('blur', hideTip);
+            });
+
+            // Round-trip chart: crosshair, dot and a small label on the nearest point.
+            const chart = document.getElementById('rt-chart');
+            if (!chart) return;
+            const svg = chart.querySelector('svg');
+            const hover = document.getElementById('rt-hover');
+            const cross = document.getElementById('rt-cross');
+            const dot = document.getElementById('rt-dot');
+            const rtTip = document.getElementById('rt-tip');
+            chart.querySelectorAll('.rt-hit').forEach(function (r) {
+                r.addEventListener('pointerenter', function () {
+                    const x = r.dataset.x, y = r.dataset.y;
+                    cross.setAttribute('x1', x); cross.setAttribute('x2', x);
+                    dot.setAttribute('cx', x); dot.setAttribute('cy', y);
+                    hover.style.opacity = '1';
+                    document.getElementById('rt-tip-ms').textContent = r.dataset.ms;
+                    document.getElementById('rt-tip-time').textContent = r.dataset.time;
+                    const scale = svg.getBoundingClientRect().width / 500;
+                    rtTip.style.left = (x * scale) + 'px';
+                    rtTip.style.top = (y * scale - 10) + 'px';
+                    rtTip.style.opacity = '1';
+                });
+            });
+            svg.addEventListener('pointerleave', function () {
+                hover.style.opacity = '0';
+                rtTip.style.opacity = '0';
+            });
+        })();
+    </script>
 </div>
 </body>
 </html>

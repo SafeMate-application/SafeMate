@@ -4,6 +4,7 @@
 # Keys: DB_URL DB_USER DB_PASSWORD SMD_ADMIN_USERNAME SMD_ADMIN_PASSWORD
 #       SML_BASE_URL SML_USERNAME SML_PASSWORD SMD_STORAGE_ROOT SMD_COOKIE_SECURE
 # A missing file or key stops the app at startup with the key's name.
+# Optional key: SMD_FLYWAY_ENABLED (default true). false = the DB is migrated by hand, Flyway never runs.
 # Environment variables with the same name override the file (e.g. in Docker).
 # This file only holds non-secret tuning (timeouts, limits, rules).
 # =====================================================================
@@ -16,6 +17,10 @@ spring:
     url: ${DB_URL}
     username: ${DB_USER}
     password: ${DB_PASSWORD}
+  # Flyway runs db/migration/** on start. Set SMD_FLYWAY_ENABLED=false when the DB is migrated by hand
+  # (docs/guide/manual-db-migration.md); Hibernate's validate below still stops startup if a table is missing.
+  flyway:
+    enabled: ${SMD_FLYWAY_ENABLED:true}
   jpa:
     hibernate.ddl-auto: validate
     open-in-view: false
@@ -70,3 +75,24 @@ smd:
       password: ${SMD_ADMIN_PASSWORD}
   report:
     query-timeout: 30s           # longest a report function may run (read-only transaction)
+  # Dashboard › database health card. All apps share one Postgres server; each has its own database.
+  dashboard:
+    capacity: 6656MB             # = 6.5 GB storage budget for the whole server (a backup is needed before it fills)
+    warn-percent: 70             # "Plan a backup"
+    critical-percent: 90         # "Backup needed"
+    query-timeout: 5s
+    sample-interval: 20s         # one round-trip point for the chart (server-side, the page never polls)
+    history-size: 30             # points kept in memory (30 x 20 s = 10 min)
+    apps:                        # max-connections = the app's connection budget (progress bar)
+      - name: SMD
+        description: Back office (this app)
+        database: sma
+        max-connections: 10      # HikariCP default pool size
+      - name: SML
+        description: ML service (OCR)
+        database: sml
+        max-connections: 20      # CONNECTION LIMIT of role sml_app (deploy/db/init)
+      - name: SMA
+        description: SafeMate API (planned)
+        database: smapi          # not created yet: shows "No connection found" until it exists
+        max-connections: 20

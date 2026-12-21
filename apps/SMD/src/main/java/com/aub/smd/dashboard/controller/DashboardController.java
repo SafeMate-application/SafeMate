@@ -1,15 +1,24 @@
 package com.aub.smd.dashboard.controller;
 
 import org.springframework.stereotype.Controller;
+import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
 
+import com.aub.smd.dashboard.service.DbHealthService;
+
 /**
- * Dashboard menu: {@code /} redirects here.
+ * Dashboard menu: {@code /} redirects here; the page shows the database health card.
  * <p>
- * Empty page ("Coming soon") on purpose: its content is not designed yet (CLAUDE.md §2).
+ * Rules: no polling endpoint on purpose; the page refreshes only when the user asks (see DbHealthSampler).
  */
 @Controller
 class DashboardController {
+
+    private final DbHealthService dbHealth;
+
+    DashboardController(DbHealthService dbHealth) {
+        this.dbHealth = dbHealth;
+    }
 
     @GetMapping("/")
     String root() {
@@ -17,7 +26,8 @@ class DashboardController {
     }
 
     @GetMapping("/dashboard")
-    String index() {
+    String index(Model model) {
+        model.addAttribute("db", dbHealth.overview());
         return "dashboard/index";
     }
 }
